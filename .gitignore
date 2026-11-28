@@ -1,1 +1,3 @@
 *.wav
+# Private settings (ntfy topic)
+ntfy_secrets.py

@@ -1,0 +1,11 @@
+# Desktop dependencies for detect_beep.py
+# (main.py runs on the M5Stack Atom Lite + Atomic Echo Base under UIFlow2/MicroPython
+#  and needs nothing from pip)
+numpy>=1.26
+soundfile>=0.12
+
+# Optional: only needed for the spectrogram plot in detect_beep.py
+matplotlib>=3.8
+
+# Tooling: copy main.py and ntfy_secrets.py to the Atom and open its REPL
+mpremote>=1.22
