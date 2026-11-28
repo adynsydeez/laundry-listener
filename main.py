@@ -2,6 +2,7 @@ import os, sys, io
 import time
 import gc
 import math
+import esp32
 
 import M5
 from M5 import *
@@ -16,9 +17,11 @@ from ntfy_secrets import NTFY_TOPIC   # kept out of git, see ntfy_secrets.exampl
 # ---- Notification ------------------------------------------------------------
 DRYER_MESSAGE = "Dryer's done!"
 WASH_MESSAGE = "Washing's done!"
+NOTIFY_TRIES = 3      # attempts per notification before giving up
 DEBUG = False         # print every chunk's numbers (slows each chunk down, so leave off normally)
 LOG = True            # save what the mic hears to LOG_FILE so it can be checked on the PC later
 LOG_FILE = "/flash/listen_log.txt"
+PREV_LOG_FILE = "/flash/listen_log_prev.txt"   # the session before, so starting a new one doesn't lose it
 LOG_EVERY_S = 15      # rewrite the log this often, so unplugging loses at most this much
 
 # ---- Audio setup (fixes found by testing) ----------------------------------
@@ -67,6 +70,7 @@ DONE_COLOUR = 0x00FF00           # green: everything you were waiting for has fi
 
 rgb = None
 echo = None
+i2c1 = None
 last = (0, 0.0, 0.0, 0.0)  # (level, dryer1, dryer2, wash) strengths of the most recent chunk
 armed = ()                 # the machines we're currently waiting for (one of MODES)
 log = None                 # Log for the current listening session
@@ -163,6 +167,10 @@ class Log:
     TOP = 20             # also keep this many of the strongest chunks, so noise can't push them out
 
     def __init__(self):
+        try:
+            os.rename(LOG_FILE, PREV_LOG_FILE)   # keep the last session's log
+        except OSError:
+            pass                                 # no log yet
         self.start = time.ticks_ms()
         self.chunks = 0
         self.minutes = []            # per minute: [chunks, max level, max d1, max d2, max w]
@@ -274,14 +282,45 @@ def hear():
 def notify(machine):
     message = MESSAGES[machine]
     print(message)
-    gc.collect()                 # HTTPS needs a big block of free memory
+    # HTTPS needs about 35 KB of the chip's own memory (not Python's), and the running
+    # mic holds 17 KB of it, which left too little. So the mic pauses while sending.
+    echo.mic.deinit()
     try:
-        requests2.post("https://ntfy.sh/" + NTFY_TOPIC, data=message).close()
-    except Exception as e:
-        # keep listening for any other machine even if this notification failed
-        print("notification failed:", e)
-        if log:
-            log.event("notification failed: %s" % e)
+        send(message)
+    finally:
+        echo.mic.init()
+        set_gains()
+
+
+def send(message):
+    for attempt in range(1, NOTIFY_TRIES + 1):
+        gc.collect()
+        free = idf_free()
+        try:
+            r = requests2.post("https://ntfy.sh/" + NTFY_TOPIC, data=message)
+            status = r.status_code
+            r.close()
+            if log:
+                log.event("notified (try %d, status %d, %d bytes free)" % (attempt, status, free))
+            return
+        except Exception as e:
+            # keep listening for any other machine even if this notification failed
+            text = "notification failed (try %d, %d bytes free): %s %s" % (
+                attempt, free, type(e).__name__, e)
+            print(text)
+            if log:
+                log.event(text)
+            time.sleep_ms(1000)
+
+
+def idf_free():
+    # Free bytes in the chip's own memory, which is what HTTPS uses
+    return sum(b[1] for b in esp32.idf_heap_info(esp32.HEAP_DATA))
+
+
+def set_gains():
+    i2c1.writeto_mem(CODEC, 0x14, bytes([MIC_PGA]))       # override the driver's max gains
+    i2c1.writeto_mem(CODEC, 0x17, bytes([ADC_VOLUME]))
 
 
 def set_mode(mode, finished=False):
@@ -322,7 +361,7 @@ def loop():
 
 
 def setup():
-    global rgb, echo
+    global rgb, echo, i2c1
     M5.begin()
     rgb = RGB()
     rgb.set_brightness(30)
@@ -330,8 +369,7 @@ def setup():
     echo = AtomicEchoBase(i2c1, address=0x18, i2s_port=1, sample_rate=RATE,
                           i2s_sck=33, i2s_ws=19, i2s_di=23, i2s_do=22)
     echo.set_volume(0)
-    i2c1.writeto_mem(CODEC, 0x14, bytes([MIC_PGA]))       # override the driver's max gains
-    i2c1.writeto_mem(CODEC, 0x17, bytes([ADC_VOLUME]))
+    set_gains()
     # One full record() sets everything up once: mutes the speaker, configures the
     # codec's clock and starts the mic
     echo.record(rate=RATE, bits=BITS, channel=CHANNELS, duration=CHUNK_MS)
