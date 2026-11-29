@@ -3,6 +3,7 @@ import time
 import gc
 import math
 import esp32
+import network
 
 import M5
 from M5 import *
@@ -17,7 +18,9 @@ from ntfy_secrets import NTFY_TOPIC   # kept out of git, see ntfy_secrets.exampl
 # ---- Notification ------------------------------------------------------------
 DRYER_MESSAGE = "Dryer's done!"
 WASH_MESSAGE = "Washing's done!"
-NOTIFY_TRIES = 3      # attempts per notification before giving up
+NOTIFY_TRIES = 3      # attempts per notification before giving up (the last one restarts WiFi)
+HTTP_TIMEOUT_S = 10   # give up on a request that hangs this long
+WIFI_WAIT_S = 10      # how long to wait for WiFi to reconnect
 DEBUG = False         # print every chunk's numbers (slows each chunk down, so leave off normally)
 LOG = True            # save what the mic hears to LOG_FILE so it can be checked on the PC later
 LOG_FILE = "/flash/listen_log.txt"
@@ -290,27 +293,54 @@ def notify(machine):
     finally:
         echo.mic.init()
         set_gains()
+        if log:
+            log.event("mic restarted")
 
 
 def send(message):
     for attempt in range(1, NOTIFY_TRIES + 1):
+        # last try: switch the WiFi radio off and on first, in case it's stuck
+        wifi = check_wifi(restart=attempt == NOTIFY_TRIES)
         gc.collect()
         free = idf_free()
         try:
-            r = requests2.post("https://ntfy.sh/" + NTFY_TOPIC, data=message)
+            r = requests2.post("https://ntfy.sh/" + NTFY_TOPIC, data=message,
+                               timeout=HTTP_TIMEOUT_S)
             status = r.status_code
             r.close()
             if log:
-                log.event("notified (try %d, status %d, %d bytes free)" % (attempt, status, free))
+                log.event("notified (try %d, status %d, %d bytes free, wifi %s)"
+                          % (attempt, status, free, wifi))
             return
         except Exception as e:
             # keep listening for any other machine even if this notification failed
-            text = "notification failed (try %d, %d bytes free): %s %s" % (
-                attempt, free, type(e).__name__, e)
+            text = "notification failed (try %d, %d bytes free, wifi %s): %s %s" % (
+                attempt, free, wifi, type(e).__name__, e)
             print(text)
             if log:
                 log.event(text)
             time.sleep_ms(1000)
+
+
+def check_wifi(restart=False):
+    # Makes sure WiFi is connected, reconnecting with the saved settings if not.
+    # Returns a short description for the log.
+    w = network.WLAN(network.STA_IF)
+    try:
+        if restart:
+            w.active(False)
+            time.sleep_ms(500)
+            w.active(True)
+        if not w.isconnected():
+            w.connect()
+            start = time.ticks_ms()
+            while not w.isconnected() and time.ticks_diff(time.ticks_ms(), start) < WIFI_WAIT_S * 1000:
+                time.sleep_ms(200)
+    except OSError as e:
+        return "error %s" % e
+    if w.isconnected():
+        return ("restarted, " if restart else "") + "signal %d dBm" % w.status("rssi")
+    return "not connected (status %d)" % w.status()
 
 
 def idf_free():
