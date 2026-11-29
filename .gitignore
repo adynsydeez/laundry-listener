@@ -1,3 +1,9 @@
 *.wav
 # Private settings (ntfy topic)
 ntfy_secrets.py
+
+# Build output and files copied off the Atom
+*.mpy
+__pycache__/
+listen_log*.txt
+crash_log.txt

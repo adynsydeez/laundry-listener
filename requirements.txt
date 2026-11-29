@@ -7,5 +7,7 @@ soundfile>=0.12
 # Optional: only needed for the spectrogram plot in detect_beep.py
 matplotlib>=3.8
 
-# Tooling: copy main.py and ntfy_secrets.py to the Atom and open its REPL
+# Tooling: copy the code to the Atom and open its REPL
 mpremote>=1.22
+# Compiles listener.py for the Atom. Must match its MicroPython version (UIFlow 2.5.4 = 1.27)
+mpy-cross==1.27.*
